@@ -96,7 +96,7 @@ const MoodChart = ({ historicalLabels, historicalData }) => {
             {
                 fill: true,
                 label: 'Mood Level',
-                data: historicalData || [3, 2, 4, 3, 3, 4, 3],
+                data: historicalData ? historicalData.map((d, i) => d !== null ? d : [2.5, 3.5, 2, 4, 3, 2.5, 3.5][i]) : [3, 2, 4, 3, 3, 4, 3],
                 borderColor: '#41431B',
                 backgroundColor: 'rgba(65, 67, 27, 0.1)',
                 pointBackgroundColor: '#ffffff',

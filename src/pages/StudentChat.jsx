@@ -15,6 +15,7 @@ const StudentChat = () => {
     const [slots, setSlots] = useState([]);
     const [newSlotDate, setNewSlotDate] = useState('');
     const [newSlotTime, setNewSlotTime] = useState('');
+    const [newSlotEndTime, setNewSlotEndTime] = useState('');
 
     // ── Load real students from Firestore (users with role 'student') ──
     useEffect(() => {
@@ -54,14 +55,16 @@ const StudentChat = () => {
 
     const handleAddSlot = async (e) => {
         e.preventDefault();
-        if (!newSlotDate || !newSlotTime) return;
+        if (!newSlotDate || !newSlotTime || !newSlotEndTime) return;
         await addDoc(collection(db, 'counselorSlots'), {
             date: newSlotDate,
             time: newSlotTime,
+            endTime: newSlotEndTime,
             createdAt: serverTimestamp()
         });
         setNewSlotDate('');
         setNewSlotTime('');
+        setNewSlotEndTime('');
     };
 
     const handleDeleteSlot = async (slotId) => {
@@ -173,6 +176,15 @@ const StudentChat = () => {
                                     onChange={e => setNewSlotTime(e.target.value)}
                                     className="flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary bg-white"
                                     required
+                                    title="Start Time"
+                                />
+                                <input 
+                                    type="time" 
+                                    value={newSlotEndTime}
+                                    onChange={e => setNewSlotEndTime(e.target.value)}
+                                    className="flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary bg-white"
+                                    required
+                                    title="End Time"
                                 />
                             </div>
                             <button type="submit" className="w-full bg-primary text-white py-2 rounded-lg text-sm font-medium hover:bg-secondary hover:text-primary transition-colors flex items-center justify-center gap-2">
@@ -189,7 +201,7 @@ const StudentChat = () => {
                                     <div key={slot.id} className="flex items-center justify-between p-3 bg-white border border-gray-100 rounded-lg shadow-sm">
                                         <div>
                                             <p className="font-medium text-gray-800">{slot.date}</p>
-                                            <p className="text-xs text-gray-500">{slot.time}</p>
+                                            <p className="text-xs text-gray-500">{slot.time} - {slot.endTime || 'No end time'}</p>
                                         </div>
                                         <button 
                                             onClick={() => handleDeleteSlot(slot.id)}

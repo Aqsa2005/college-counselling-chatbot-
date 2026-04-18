@@ -30,7 +30,15 @@ const TutorNotifications = () => {
         );
 
         const unsub = onSnapshot(q, (snapshot) => {
-            const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+            const data = snapshot.docs.map(d => {
+                const notif = { id: d.id, ...d.data() };
+                if (notif.read === false) {
+                    import('firebase/firestore').then(({ updateDoc, doc }) => {
+                        updateDoc(doc(db, 'tutorNotifications', notif.id), { read: true }).catch(() => {});
+                    });
+                }
+                return notif;
+            });
             // Sort locally to prevent requiring a composite index in Firestore
             data.sort((a, b) => {
                 const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : Date.now();

@@ -22,6 +22,17 @@ const Notifications = () => {
         const unsub = onSnapshot(q, (snapshot) => {
             const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
             setNotifications(data);
+            
+            // NEW: Notification red dot logic
+            const unread = data.filter(msg => msg.isSeen === false);
+            if (unread.length > 0) {
+                const batch = writeBatch(db);
+                unread.forEach(msg => {
+                    batch.update(doc(db, 'counselorNotifications', msg.id), { isSeen: true });
+                });
+                batch.commit().catch(console.error);
+            }
+
             setLoading(false);
         });
         return () => unsub();

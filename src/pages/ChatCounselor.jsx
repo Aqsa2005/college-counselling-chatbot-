@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, UserRound, ArrowLeft, Calendar, X, CheckCheck } from 'lucide-react';
+import { Send, UserRound, ArrowLeft, Calendar, X, CheckCheck, Clock } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { db, auth } from '../firebaseConfig';
 import {
@@ -13,6 +13,34 @@ const formatTimestamp = (ts) => {
     if (ts.toDate) return ts.toDate().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     if (typeof ts === 'string' || typeof ts === 'number') return new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     return new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+const parseSlotToMillis = (dateStr, timeStr) => {
+    if (!dateStr || !timeStr) return NaN;
+    try {
+        let tStr = timeStr.trim();
+        let hours = 0, mins = 0;
+        let modifier = tStr.match(/[a-zA-Z]+/)?.[0]?.toLowerCase();
+        let timePart = tStr.replace(/[a-zA-Z]+/, '').trim();
+        let [h, m] = timePart.split(':');
+        hours = parseInt(h || '0', 10);
+        mins = parseInt(m || '0', 10);
+        if (modifier === 'pm' && hours < 12) hours += 12;
+        if (modifier === 'am' && hours === 12) hours = 0;
+
+        if (dateStr.includes('/')) {
+            const parsed = new Date(`${dateStr} ${timeStr}`).getTime();
+            if (!isNaN(parsed)) return parsed;
+        }
+        
+        let dParts = dateStr.split('-');
+        if (dParts.length === 3) {
+             return new Date(parseInt(dParts[0], 10), parseInt(dParts[1], 10) - 1, parseInt(dParts[2], 10), hours, mins, 0).getTime();
+        }
+        return new Date(`${dateStr}T${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:00`).getTime();
+    } catch (e) {
+        return NaN;
+    }
 };
 
 const initializingChats = new Set();
@@ -102,55 +130,124 @@ const ChatCounselor = () => {
     let isSlotApproved = false;
     let approvedSlotDetails = null;
 
-    if (slotStatus === 'approved' && chatMetadata?.approvedSlot) {
+    // Better Logic: Find all confirmed slots and pick the most relevant one (Active > Upcoming (soonest) > Expired (most recent))
+    const userConfirmedSlots = slots
+        .filter(s => s.bookedByUid === chatId && s.status === 'confirmed')
+        .map(s => {
+            try {
+                const start = parseSlotToMillis(s.date, s.startTime || s.time);
+                let end;
+                if (s.endTime) {
+                    end = parseSlotToMillis(s.date, s.endTime);
+                } else {
+                    end = start + 60 * 60 * 1000; // Default 1 hour
+                }
+                return { ...s, startMillis: start, endMillis: end };
+            } catch (e) {
+                return null;
+            }
+        })
+        .filter(s => s && !isNaN(s.startMillis))
+        .sort((a, b) => {
+            const now = Date.now();
+            const isActiveA = now >= a.startMillis && now <= a.endMillis;
+            const isActiveB = now >= b.startMillis && now <= b.endMillis;
+
+            // 1. If one is active and other isn't, active wins
+            if (isActiveA && !isActiveB) return -1;
+            if (isActiveB && !isActiveA) return 1;
+
+            // 2. If both are active, the one ending later wins
+            if (isActiveA && isActiveB) return b.endMillis - a.endMillis;
+
+            // 3. If neither is active, handle upcoming vs expired
+            const isUpcomingA = now < a.startMillis;
+            const isUpcomingB = now < b.startMillis;
+
+            if (isUpcomingA && !isUpcomingB) return -1;
+            if (isUpcomingB && !isUpcomingA) return 1;
+
+            // 4. If both are upcoming, soonest wins
+            if (isUpcomingA && isUpcomingB) return a.startMillis - b.startMillis;
+
+            // 5. If both are expired, most recent wins
+            return b.startMillis - a.startMillis;
+        });
+
+    if (userConfirmedSlots.length > 0) {
+        isSlotApproved = true;
+        approvedSlotDetails = {
+            date: userConfirmedSlots[0].date,
+            time: userConfirmedSlots[0].startTime || userConfirmedSlots[0].time,
+            endTime: userConfirmedSlots[0].endTime,
+            slotId: userConfirmedSlots[0].id
+        };
+    } else if (slotStatus === 'approved' && chatMetadata?.approvedSlot) {
+        // Fallback to chat metadata only if no confirmed slots found in the slots collection
         isSlotApproved = true;
         approvedSlotDetails = chatMetadata.approvedSlot;
-    } else if (slotStatus !== 'requested') {
-        // Only fallback to searching raw slots if we don't have an active pending request.
-        // Otherwise, we might accidentally lock onto an old, expired slot from earlier today.
-        const recentConfirmed = slots
-            .filter(s => s.bookedByUid === chatId && s.status === 'confirmed')
-            .sort((a, b) => new Date(`${b.date}T${b.startTime}`) - new Date(`${a.date}T${a.startTime}`));
-            
-        if (recentConfirmed.length > 0) {
-            isSlotApproved = true;
-            approvedSlotDetails = {
-                date: recentConfirmed[0].date,
-                time: recentConfirmed[0].startTime || recentConfirmed[0].time,
-                slotId: recentConfirmed[0].id
-            };
-        }
     }
 
     const endSlotDateMillis = React.useMemo(() => {
         if (!approvedSlotDetails) return null;
         try {
-            const slotDate = new Date(`${approvedSlotDetails.date}T${approvedSlotDetails.time}`);
-            let endSlotDate = new Date(slotDate.getTime() + 60 * 60 * 1000);
+            const start = parseSlotToMillis(approvedSlotDetails.date, approvedSlotDetails.time);
+            if (isNaN(start)) return null;
+            let endSlotDate = start + 60 * 60 * 1000;
+            
             if (approvedSlotDetails.endTime) {
-                endSlotDate = new Date(`${approvedSlotDetails.date}T${approvedSlotDetails.endTime}`);
+                const parsedEnd = parseSlotToMillis(approvedSlotDetails.date, approvedSlotDetails.endTime);
+                if (!isNaN(parsedEnd)) endSlotDate = parsedEnd;
             } else if (approvedSlotDetails.slotId) {
                 const matchedSlot = slots.find(s => s.id === approvedSlotDetails.slotId);
                 if (matchedSlot && matchedSlot.endTime) {
-                    endSlotDate = new Date(`${approvedSlotDetails.date}T${matchedSlot.endTime}`);
+                    const parsedEnd = parseSlotToMillis(approvedSlotDetails.date, matchedSlot.endTime);
+                    if (!isNaN(parsedEnd)) endSlotDate = parsedEnd;
                 }
             }
-            return endSlotDate.getTime();
+            return endSlotDate;
         } catch (e) {
             return null;
         }
     }, [approvedSlotDetails, slots]);
 
+    // FIX: Real-time update
     useEffect(() => {
         const checkStatus = () => {
             if (!approvedSlotDetails) return 'none';
-            try {
-                const nowMillis = Date.now();
-                const slotDate = new Date(`${approvedSlotDetails.date}T${approvedSlotDetails.time}`).getTime();
+            const slot = approvedSlotDetails;
 
-                if (nowMillis < slotDate) return 'upcoming';
-                if (endSlotDateMillis && nowMillis > endSlotDateMillis) return 'expired';
-                return 'active';
+            try {
+                const currentTime = new Date().getTime();
+                
+                // Convert correctly using the expected structure
+                const start = parseSlotToMillis(slot.date, slot.time || slot.startTime);
+                if (isNaN(start)) return 'none';
+                
+                let end;
+                if (slot.endTime) {
+                    end = parseSlotToMillis(slot.date, slot.endTime);
+                } else if (endSlotDateMillis) {
+                    end = endSlotDateMillis;
+                } else {
+                    end = start + 60 * 60 * 1000;
+                }
+
+                if (isNaN(end)) end = start + 60 * 60 * 1000;
+
+                // FIX: Time comparison
+                const isWithinSlot = currentTime >= start && currentTime <= end;
+
+                // FIX: temporary debug logs
+                console.log("Current:", currentTime);
+                console.log("Start:", start);
+                console.log("End:", end);
+                console.log("Within Slot:", isWithinSlot);
+
+                if (currentTime < start) return 'upcoming';
+                if (currentTime > end) return 'expired';
+                if (isWithinSlot) return 'active';
+                return 'none';
             } catch (e) {
                 return 'none';
             }
@@ -163,31 +260,47 @@ const ChatCounselor = () => {
         return () => clearInterval(interval);
     }, [approvedSlotDetails, endSlotDateMillis]);
 
-    const [counselorTimeout, setCounselorTimeout] = useState(false);
-    useEffect(() => {
-        const checkTimeout = () => {
-            // Only enforce the 5-minute counselor inactivity timeout if the slot is officially EXPIRED.
-            if (slotTimeStatus === 'expired' && chatMetadata?.chatOpenedByCounselor && chatMetadata?.lastSenderRole === 'student' && chatMetadata?.lastMessageAt) {
-                const msgMillis = chatMetadata.lastMessageAt.toMillis ? chatMetadata.lastMessageAt.toMillis() : Date.now();
-                if (Date.now() - msgMillis > 5 * 60 * 1000) {
-                    setCounselorTimeout(true);
-                    updateDoc(doc(db, 'counselorChats', chatId), { chatOpenedByCounselor: false }).catch(() => {});
-                } else {
-                    setCounselorTimeout(false);
-                }
-            } else {
-                setCounselorTimeout(false);
-            }
-        };
-        const interval = setInterval(checkTimeout, 5000);
-        checkTimeout();
-        return () => clearInterval(interval);
-    }, [chatMetadata, chatId, slotTimeStatus]);
+    // NEW: Timer logic
+    const [remainingTime, setRemainingTime] = useState(0);
 
-    const chatOpenedByCounselor = chatMetadata?.chatOpenedByCounselor === true && !counselorTimeout;
-    const canChat = isSlotApproved && slotTimeStatus === 'active';
+    useEffect(() => {
+        if (!endSlotDateMillis || slotTimeStatus !== 'active') {
+            setRemainingTime(0);
+            return;
+        }
+        const updateTimer = () => {
+            const currentTime = new Date().getTime();
+            const diff = endSlotDateMillis - currentTime;
+            setRemainingTime(diff > 0 ? diff : 0);
+        };
+        const interval = setInterval(updateTimer, 1000);
+        updateTimer();
+        return () => clearInterval(interval);
+    }, [endSlotDateMillis, slotTimeStatus]);
+
+    const formatTimer = (ms) => {
+        if (ms <= 0) return "00:00";
+        const totalSeconds = Math.floor(ms / 1000);
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = totalSeconds % 60;
+        return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+    };
+
+    const isWithinSlot = isSlotApproved && slotTimeStatus === 'active';
+    const canChat = isWithinSlot; // Alias to prevent breaking existing dependencies
+    
+    // NEW: Chat control update
+    const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+
+    // NEW: Counselor exit restriction
+    const counselorActive = lastMessage?.sender === "counselor";
+    
+    // FIX: Chat enable condition
+    // Simply keep it OPEN always, UNLESS a slot specifically expired.
+    const isChatEnabled = slotTimeStatus !== 'expired' || counselorActive;
+    
     const hasSentFreeMessage = messages.some(m => m.sender === 'student');
-    const isInputEnabled = chatOpenedByCounselor || canChat || !hasSentFreeMessage;
+    const isInputEnabled = isChatEnabled;
 
     const handleSelectSlot = async (slot) => {
         const timeToUse = slot.startTime || slot.time;
@@ -201,22 +314,23 @@ const ChatCounselor = () => {
         }).catch(() => {});
 
         await updateDoc(doc(db, 'counselorChats', chatId), {
-            requestedSlot: { date: slot.date, time: timeToUse, slotId: slot.id },
+            requestedSlot: { date: slot.date, time: timeToUse, endTime: slot.endTime || null, slotId: slot.id },
             slotStatus: 'requested'
         });
         
         await addDoc(collection(db, 'counselorNotifications'), {
-            text: `Student (${user.email}) requested a slot on ${slot.date} at ${timeToUse}`,
+            text: `Student (${user.email}) requested a slot on ${slot.date} (${timeToUse}${slot.endTime ? ` - ${slot.endTime}` : ''})`,
             type: 'slot_request',
             chatId,
             studentEmail: user.email,
+            isSeen: false, // NEW: Notification red dot logic
             read: false,
             createdAt: serverTimestamp()
         });
         setShowSlotsModal(false);
 
         await addDoc(collection(db, 'counselorChats', chatId, 'messages'), {
-            text: `You requested a slot on ${slot.date} at ${timeToUse}. Please wait for counselor approval.`,
+            text: `You requested a slot on ${slot.date} (${timeToUse}${slot.endTime ? ` - ${slot.endTime}` : ''}). Please wait for counselor approval.`,
             sender: 'system',
             createdAt: serverTimestamp()
         });
@@ -237,6 +351,7 @@ const ChatCounselor = () => {
             text,
             sender: 'student',
             senderEmail: user.email,
+            isSeen: false, // NEW: Notification red dot logic
             createdAt: serverTimestamp()
         });
 
@@ -271,6 +386,7 @@ const ChatCounselor = () => {
             type: 'message',
             chatId,
             studentEmail: user.email,
+            isSeen: false, // NEW: Notification red dot logic
             read: false,
             createdAt: serverTimestamp()
         });
@@ -313,7 +429,7 @@ const ChatCounselor = () => {
             )}
             {isSlotApproved && approvedSlotDetails && slotTimeStatus === 'upcoming' && (
                 <div className="bg-blue-50 border-b border-blue-200 px-4 py-2 text-sm text-blue-800 text-center">
-                    Slot approved for {approvedSlotDetails.date} at {approvedSlotDetails.time}. Chat will unlock when your slot begins.
+                    Slot approved for {approvedSlotDetails.date} at {approvedSlotDetails.time}.
                 </div>
             )}
             {isSlotApproved && approvedSlotDetails && slotTimeStatus === 'expired' && (
@@ -322,8 +438,11 @@ const ChatCounselor = () => {
                 </div>
             )}
             {isSlotApproved && approvedSlotDetails && slotTimeStatus === 'active' && (
-                <div className="bg-green-50 border-b border-green-200 px-4 py-2 text-sm text-green-800 text-center">
-                    ✓ Slot is active ({approvedSlotDetails.time}). You can now chat freely.
+                <div className="bg-green-50 border-b border-green-200 px-4 py-3 text-sm text-green-800 flex flex-col md:flex-row justify-between items-center shadow-sm">
+                    <span className="font-medium mb-2 md:mb-0">✓ Slot is active ({approvedSlotDetails.time}). You can now chat freely.</span>
+                    <span className="font-bold flex items-center shadow-sm bg-white border border-green-300 px-3 py-1.5 rounded-lg text-green-700">
+                        <Clock size={16} className="mr-2" /> Time left: {formatTimer(remainingTime)}
+                    </span>
                 </div>
             )}
 
@@ -375,7 +494,7 @@ const ChatCounselor = () => {
                         type="text"
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
-                        placeholder={chatOpenedByCounselor ? "Counselor opened the chat. You can reply..." : (counselorTimeout ? "Chat closed due to 5 mins inactivity." : (canChat ? "Message your counselor..." : (!hasSentFreeMessage ? "Send your first message..." : (slotStatus === 'requested' ? "Waiting for counselor approval..." : (slotTimeStatus === 'upcoming' ? "Waiting for slot to begin..." : (slotTimeStatus === 'expired' ? "Slot expired. Book a new slot." : "Book a slot to start chatting..."))))))}
+                        placeholder={!isInputEnabled ? "Chat is closed" : (counselorActive ? "Counselor opened the chat. You can reply..." : "Message your counselor...")}
                         disabled={!isInputEnabled}
                         className="flex-1 bg-background border border-gray-200 text-gray-800 px-5 py-3 rounded-full focus:outline-none focus:ring-2 focus:ring-primary focus:bg-white transition-all text-[15px] disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
                     />

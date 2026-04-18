@@ -176,7 +176,7 @@ const Dashboard = () => {
 
             <main className="flex-1 ml-64 p-8">
                 <header className="mb-10">
-                    <h1 className="text-3xl font-bold text-gray-800">Welcome back, {user.name || 'Student'}! 👋</h1>
+                    <h1 className="text-3xl font-bold text-gray-800">Welcome back, {user.fullName || user.name || 'Student'}! 👋</h1>
                     <p className="text-gray-500 mt-2 text-lg">Here's your wellness overview for today.</p>
                 </header>
 

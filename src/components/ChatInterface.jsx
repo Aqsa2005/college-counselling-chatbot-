@@ -13,6 +13,34 @@ const formatTimestamp = (ts) => {
     return new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
+const parseSlotToMillis = (dateStr, timeStr) => {
+    if (!dateStr || !timeStr) return NaN;
+    try {
+        let tStr = timeStr.trim();
+        let hours = 0, mins = 0;
+        let modifier = tStr.match(/[a-zA-Z]+/)?.[0]?.toLowerCase();
+        let timePart = tStr.replace(/[a-zA-Z]+/, '').trim();
+        let [h, m] = timePart.split(':');
+        hours = parseInt(h || '0', 10);
+        mins = parseInt(m || '0', 10);
+        if (modifier === 'pm' && hours < 12) hours += 12;
+        if (modifier === 'am' && hours === 12) hours = 0;
+
+        if (dateStr.includes('/')) {
+            const parsed = new Date(`${dateStr} ${timeStr}`).getTime();
+            if (!isNaN(parsed)) return parsed;
+        }
+
+        let dParts = dateStr.split('-');
+        if (dParts.length === 3) {
+            return new Date(parseInt(dParts[0], 10), parseInt(dParts[1], 10) - 1, parseInt(dParts[2], 10), hours, mins, 0).getTime();
+        }
+        return new Date(`${dateStr}T${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:00`).getTime();
+    } catch (e) {
+        return NaN;
+    }
+};
+
 const ChatInterface = ({ student }) => {
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState('');
@@ -43,23 +71,23 @@ const ChatInterface = ({ student }) => {
             msgs.forEach(msg => {
                 if (msg.sender === 'student' && !msg.read) {
                     newUnreadFound = true;
-                    updateDoc(doc(db, 'counselorChats', chatId, 'messages', msg.id), { read: true }).catch(() => {});
+                    updateDoc(doc(db, 'counselorChats', chatId, 'messages', msg.id), { read: true }).catch(() => { });
                 }
             });
-            
+
             // Clear the notification flag structurally on the parent room if unread messages existed and were just read.
             // Or if we just successfully loaded the chat and are viewing it, forcefully verify no unread remain
             if (newUnreadFound || msgs.length > 0) {
-                 updateDoc(doc(db, 'counselorChats', chatId), { hasUnreadMessagesFromStudent: false }).catch(() => {});
+                updateDoc(doc(db, 'counselorChats', chatId), { hasUnreadMessagesFromStudent: false }).catch(() => { });
             }
-            
+
             // Fix: Re-sort to force pending messages to the bottom locally
             msgs.sort((a, b) => {
                 const tA = a.createdAt?.toMillis ? a.createdAt.toMillis() : Date.now() + 100000;
                 const tB = b.createdAt?.toMillis ? b.createdAt.toMillis() : Date.now() + 100000;
                 return tA - tB;
             });
-            
+
             setMessages(msgs);
         });
 
@@ -76,25 +104,42 @@ const ChatInterface = ({ student }) => {
     }, [chatId]);
 
     const isSlotApproved = chatMetadata?.slotStatus === 'approved' && chatMetadata?.approvedSlot;
-    
+
     // Check if current time is within slot time
     const checkSlotActive = () => {
-        if (!isSlotApproved) return false;
+        if (!isSlotApproved || !chatMetadata?.approvedSlot) return false;
         try {
-            const now = new Date();
-            const slotDate = new Date(`${chatMetadata.approvedSlot.date}T${chatMetadata.approvedSlot.time}`);
-            
-            let endSlotDate = new Date(slotDate.getTime() + 60 * 60 * 1000); 
-            if (chatMetadata.approvedSlot.endTime) {
-                endSlotDate = new Date(`${chatMetadata.approvedSlot.date}T${chatMetadata.approvedSlot.endTime}`);
+            // FIX: Date conversion & Time comparison
+            const currentTime = new Date().getTime();
+            const slot = chatMetadata.approvedSlot;
+
+            const start = parseSlotToMillis(slot.date, slot.time || slot.startTime);
+            if (isNaN(start)) return false;
+
+            let end;
+            if (slot.endTime) {
+                end = parseSlotToMillis(slot.date, slot.endTime);
+                if (isNaN(end)) end = start + 60 * 60 * 1000;
+            } else {
+                end = start + 60 * 60 * 1000;
             }
 
-            return now >= slotDate && now <= endSlotDate;
+            // FIX: Time comparison
+            const isWithinSlot = currentTime >= start && currentTime <= end;
+
+            // FIX: temporary debug logs
+            console.log("Current:", currentTime);
+            console.log("Start:", start);
+            console.log("End:", end);
+            console.log("Within Slot:", isWithinSlot);
+
+            return isWithinSlot;
         } catch (e) {
             return false;
         }
     };
 
+    // FIX: Real-time update
     useEffect(() => {
         const interval = setInterval(() => {
             setIsChatActive(checkSlotActive());
@@ -107,28 +152,28 @@ const ChatInterface = ({ student }) => {
 
     const handleApproveSlot = async () => {
         if (!chatMetadata?.requestedSlot) return;
-        
+
         try {
             await addDoc(collection(db, 'studentNotifications'), {
-                text: `Your chat slot for ${chatMetadata.requestedSlot.date} at ${chatMetadata.requestedSlot.time} has been approved.`,
+                text: `Your chat slot for ${chatMetadata.requestedSlot.date} (${chatMetadata.requestedSlot.time}${chatMetadata.requestedSlot.endTime ? ` - ${chatMetadata.requestedSlot.endTime}` : ''}) has been approved.`,
                 type: 'slot_approval',
                 studentUid: student.id || chatMetadata?.studentId || 'unknown',
                 studentEmail: chatMetadata?.studentEmail || student.email || 'unknown',
                 read: false,
                 createdAt: serverTimestamp()
             });
-            
+
             await updateDoc(doc(db, 'counselorChats', chatId), {
                 slotStatus: 'approved',
                 approvedSlot: chatMetadata.requestedSlot,
                 requestedSlot: null // clear requested
             });
-            
+
             // Sync with global counselorSlots so Dashboard recognizes it
             if (chatMetadata?.requestedSlot?.slotId) {
                 await updateDoc(doc(db, 'counselorSlots', chatMetadata.requestedSlot.slotId), {
                     status: 'confirmed'
-                }).catch(() => {});
+                }).catch(() => { });
             }
         } catch (e) {
             console.error("Error approving slot:", e);
@@ -145,12 +190,12 @@ const ChatInterface = ({ student }) => {
                 read: false,
                 createdAt: serverTimestamp()
             });
-            
+
             await updateDoc(doc(db, 'counselorChats', chatId), {
                 slotStatus: 'pending',
                 requestedSlot: null
             });
-            
+
             // Free the slot in counselorSlots so it is available again
             if (chatMetadata?.requestedSlot?.slotId) {
                 await updateDoc(doc(db, 'counselorSlots', chatMetadata.requestedSlot.slotId), {
@@ -159,7 +204,7 @@ const ChatInterface = ({ student }) => {
                     bookedBy: null,
                     bookedByEmail: null,
                     bookedByUid: null
-                }).catch(() => {});
+                }).catch(() => { });
             }
         } catch (e) {
             console.error("Error rejecting slot:", e);
@@ -186,7 +231,7 @@ const ChatInterface = ({ student }) => {
             lastMessage: text,
             lastMessageAt: serverTimestamp(),
             chatOpenedByCounselor: true // This will unlock the chat for the student
-        }).catch(() => {}); // ignore if doc doesn't exist yet
+        }).catch(() => { }); // ignore if doc doesn't exist yet
 
         // Notify student via Firestore
         await addDoc(collection(db, 'studentNotifications'), {
@@ -220,17 +265,17 @@ const ChatInterface = ({ student }) => {
                     <div className="flex items-center space-x-2 text-amber-800">
                         <Clock size={18} />
                         <span className="text-sm">
-                            Student requested a slot on <strong>{chatMetadata.requestedSlot.date}</strong> at <strong>{chatMetadata.requestedSlot.time}</strong>
+                            Student requested a slot on <strong>{chatMetadata.requestedSlot.date}</strong> (<strong>{chatMetadata.requestedSlot.time}{chatMetadata.requestedSlot.endTime ? ` - ${chatMetadata.requestedSlot.endTime}` : ''}</strong>)
                         </span>
                     </div>
                     <div className="flex space-x-2">
-                        <button 
+                        <button
                             onClick={handleApproveSlot}
                             className="bg-green-500 hover:bg-green-600 text-white p-1.5 rounded flex items-center shadow-sm transition-colors text-sm font-medium px-3 flex-shrink-0"
                         >
                             <CheckCircle size={16} className="mr-1" /> Approve
                         </button>
-                        <button 
+                        <button
                             onClick={handleRejectSlot}
                             className="bg-red-500 hover:bg-red-600 text-white p-1.5 rounded flex items-center shadow-sm transition-colors text-sm font-medium px-3 flex-shrink-0"
                         >
@@ -243,7 +288,7 @@ const ChatInterface = ({ student }) => {
             {/* Messages */}
             <div className="flex-1 p-4 overflow-y-auto bg-card/40">
                 <div className="space-y-4">
-                    {messages.map((message) => (
+                    {messages.filter(m => m.sender !== 'system').map((message) => (
                         <div key={message.id} className={`flex flex-col ${message.sender === 'counselor' ? 'items-end' : 'items-start'}`}>
                             <span className="text-xs text-gray-400 mb-1 ml-1 mr-1">
                                 {message.sender === 'counselor' ? 'You' : message.sender === 'tutor' ? `Tutor (${message.senderName || 'Tutor'})` : (student.name || student.email)}

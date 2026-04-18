@@ -13,7 +13,7 @@ const CounselorSidebar = () => {
     useEffect(() => {
         const q = query(
             collection(db, 'counselorNotifications'),
-            where('read', '==', false)
+            where('isSeen', '==', false) // NEW: Notification red dot logic
         );
         const unsub = onSnapshot(q, (snapshot) => {
             setUnreadCount(snapshot.size);
